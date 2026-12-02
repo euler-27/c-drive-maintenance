@@ -1,4 +1,4 @@
-﻿param(
+param(
     [switch]$DryRun,
     [switch]$Restore,
     [switch]$Deep,
@@ -8,20 +8,24 @@
 $ErrorActionPreference = 'Continue'
 
 # ============================================================
-#  一键维护 C 盘
-#  设计原则：只清理白名单内的缓存目录；绝不触碰工作文件；
-#            被占用的文件跳过；所有"阻止"动作都先备份，可一键还原。
+#  C Drive Maintenance
+#  Design rules:
+#    - Only clean directories on the allow-list below.
+#    - Never touch work files (Desktop / Documents / Downloads / ...).
+#    - Files in use are skipped, never force-killed.
+#    - Every "block" action is backed up first, and can be undone
+#      with restore-settings.cmd.
 # ============================================================
 
 $Root      = $PSScriptRoot
-$BackupDir = Join-Path $Root '备份'
-$LogDir    = Join-Path $Root '日志'
+$BackupDir = Join-Path $Root 'backup'
+$LogDir    = Join-Path $Root 'logs'
 foreach ($d in @($Root, $BackupDir, $LogDir)) {
     if (-not (Test-Path -LiteralPath $d)) { New-Item -ItemType Directory -Path $d -Force | Out-Null }
 }
 
 $Stamp   = Get-Date -Format 'yyyyMMdd_HHmmss'
-$LogFile = Join-Path $LogDir ("运行_{0}_{1}.log" -f $Stamp, $(if ($Restore) { '还原' } elseif ($Report) { '报告' } elseif ($DryRun) { '预演' } else { '清理' }))
+$LogFile = Join-Path $LogDir ("run_{0}_{1}.log" -f $Stamp, $(if ($Restore) { 'restore' } elseif ($Report) { 'report' } elseif ($DryRun) { 'dryrun' } else { 'cleanup' }))
 
 function Log {
     param([string]$Msg, [string]$Color = 'Gray')
@@ -48,7 +52,7 @@ function Format-Size {
 $IsAdmin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
 
 # ------------------------------------------------------------
-#  安全护栏：这些路径及子目录永远不碰
+#  Safety guard: these paths and everything under them are off limits
 # ------------------------------------------------------------
 $Protected = @(
     (Join-Path $env:USERPROFILE 'Desktop')
@@ -77,120 +81,120 @@ function Test-SafeTarget {
 }
 
 # ------------------------------------------------------------
-#  清理目标（白名单）
+#  Cleanup targets (allow-list)
 # ------------------------------------------------------------
 $Targets = @(
-    @{ Label = '迅雷云盘播放缓存'; Path = (Join-Path $env:LOCALAPPDATA 'Temp\Thunder Network'); NeedAdmin = $false }
-    @{ Label = '迅雷直播更新临时'; Path = (Join-Path $env:LOCALAPPDATA 'Temp\XLLiveUD');       NeedAdmin = $false }
-    @{ Label = '豆包更新包';       Path = (Join-Path $env:LOCALAPPDATA 'Doubao\User Data\update'); NeedAdmin = $false }
-    @{ Label = 'NVIDIA 更新包';    Path = 'C:\ProgramData\NVIDIA Corporation\NVIDIA App\UpdateFramework'; NeedAdmin = $true }
-    @{ Label = 'NVIDIA 驱动下载';  Path = 'C:\ProgramData\NVIDIA Corporation\Downloader'; NeedAdmin = $true }
+    @{ Label = 'Thunder cloud playback cache'; Path = (Join-Path $env:LOCALAPPDATA 'Temp\Thunder Network'); NeedAdmin = $false }
+    @{ Label = 'Thunder live update temp';     Path = (Join-Path $env:LOCALAPPDATA 'Temp\XLLiveUD');       NeedAdmin = $false }
+    @{ Label = 'Doubao updater packages';      Path = (Join-Path $env:LOCALAPPDATA 'Doubao\User Data\update'); NeedAdmin = $false }
+    @{ Label = 'NVIDIA App update packages';   Path = 'C:\ProgramData\NVIDIA Corporation\NVIDIA App\UpdateFramework'; NeedAdmin = $true }
+    @{ Label = 'NVIDIA driver downloads';      Path = 'C:\ProgramData\NVIDIA Corporation\Downloader'; NeedAdmin = $true }
 )
 
 if ($Deep) {
-    $Targets += @{ Label = 'NVIDIA 着色器缓存'; Path = (Join-Path $env:LOCALAPPDATA 'NVIDIA\DXCache'); NeedAdmin = $false }
-    $Targets += @{ Label = 'Windows 更新下载';  Path = 'C:\Windows\SoftwareDistribution\Download'; NeedAdmin = $true }
+    $Targets += @{ Label = 'NVIDIA shader cache';      Path = (Join-Path $env:LOCALAPPDATA 'NVIDIA\DXCache'); NeedAdmin = $false }
+    $Targets += @{ Label = 'Windows Update downloads'; Path = 'C:\Windows\SoftwareDistribution\Download'; NeedAdmin = $true }
 }
 
 # ------------------------------------------------------------
-#  还原逻辑
+#  Restore
 # ------------------------------------------------------------
 if ($Restore) {
     Write-Host ''
-    Write-Host '========== 还原设置 ==========' -ForegroundColor Cyan
+    Write-Host '========== Restore settings ==========' -ForegroundColor Cyan
     Write-Host ''
 
-    $regs = Get-ChildItem -LiteralPath $BackupDir -Filter '自启_*.reg' -File -ErrorAction SilentlyContinue
+    $regs = Get-ChildItem -LiteralPath $BackupDir -Filter 'autostart_*.reg' -File -ErrorAction SilentlyContinue
     if ($regs.Count -eq 0) {
-        Log '没有找到自启项备份' 'Yellow'
+        Log 'No autostart backup found' 'Yellow'
     } else {
         foreach ($r in $regs) {
             $out = & reg import $r.FullName 2>&1
-            if ($LASTEXITCODE -eq 0) { Log ('已恢复自启项: ' + $r.Name) 'Green' }
-            else { Log ('恢复失败: ' + $r.Name + ' -> ' + $out) 'Red' }
+            if ($LASTEXITCODE -eq 0) { Log ('Restored autostart entry: ' + $r.Name) 'Green' }
+            else { Log ('Restore failed: ' + $r.Name + ' -> ' + $out) 'Red' }
         }
     }
 
-    $taskFile = Join-Path $BackupDir '计划任务状态.json'
+    $taskFile = Join-Path $BackupDir 'scheduled-tasks.json'
     if (Test-Path -LiteralPath $taskFile) {
         $recs = Get-Content -LiteralPath $taskFile -Raw -Encoding UTF8 | ConvertFrom-Json
         foreach ($r in $recs) {
             try {
                 Enable-ScheduledTask -TaskName $r.Name -TaskPath $r.Path -ErrorAction Stop | Out-Null
-                Log ('已重新启用计划任务: ' + $r.Name) 'Green'
+                Log ('Re-enabled scheduled task: ' + $r.Name) 'Green'
             } catch {
-                Log ('启用失败: ' + $r.Name + ' -> ' + $_.Exception.Message) 'Red'
+                Log ('Enable failed: ' + $r.Name + ' -> ' + $_.Exception.Message) 'Red'
             }
         }
     } else {
-        Log '没有找到计划任务备份' 'Yellow'
+        Log 'No scheduled task backup found' 'Yellow'
     }
 
     Write-Host ''
-    Log '还原完成。部分设置需重启或重新登录后生效。' 'Cyan'
+    Log 'Restore finished. Some settings take effect after a reboot or a new sign-in.' 'Cyan'
     return
 }
 
 # ------------------------------------------------------------
-#  只读报告
+#  Report only (read-only)
 # ------------------------------------------------------------
 if ($Report) {
     Write-Host ''
-    Write-Host '========== 缓存占用报告 ==========' -ForegroundColor Cyan
+    Write-Host '========== Cache usage report ==========' -ForegroundColor Cyan
     Write-Host ''
     $total = 0
     foreach ($t in $Targets) {
         $sz = Get-DirSize $t.Path
         $total += $sz
-        $flag = if (Test-Path -LiteralPath $t.Path) { '' } else { ' [不存在]' }
-        Write-Host ('  {0,-20} {1,12}{2}' -f $t.Label, (Format-Size $sz), $flag)
+        $flag = if (Test-Path -LiteralPath $t.Path) { '' } else { ' [not present]' }
+        Write-Host ('  {0,-32} {1,12}{2}' -f $t.Label, (Format-Size $sz), $flag)
     }
-    Write-Host ('  {0,-20} {1,12}' -f '合计', (Format-Size $total)) -ForegroundColor Yellow
+    Write-Host ('  {0,-32} {1,12}' -f 'Total', (Format-Size $total)) -ForegroundColor Yellow
     Write-Host ''
-    Write-Host ('  C 盘可用: {0:N2} GB' -f ((Get-PSDrive C).Free / 1GB))
+    Write-Host ('  C: free space: {0:N2} GB' -f ((Get-PSDrive C).Free / 1GB))
     return
 }
 
 # ------------------------------------------------------------
-#  主流程：清理
+#  Main flow: cleanup
 # ------------------------------------------------------------
 $freeBefore = (Get-PSDrive C).Free
 Write-Host ''
-Write-Host '========== 一键维护 C 盘 ==========' -ForegroundColor Cyan
-Write-Host ('  模式: ' + $(if ($DryRun) { '预演（不实际删除）' } else { '实际清理' }))
-Write-Host ('  管理员权限: ' + $(if ($IsAdmin) { '是' } else { '否（部分目标将跳过）' }))
+Write-Host '========== C Drive Maintenance ==========' -ForegroundColor Cyan
+Write-Host ('  Mode: ' + $(if ($DryRun) { 'dry run (nothing will be deleted)' } else { 'cleanup' }))
+Write-Host ('  Administrator: ' + $(if ($IsAdmin) { 'yes' } else { 'no (some targets will be skipped)' }))
 Write-Host ''
 
-Log ('开始运行，C 盘可用 ' + (Format-Size $freeBefore))
-Log ('日志文件: ' + $LogFile)
+Log ('Started. C: free space ' + (Format-Size $freeBefore))
+Log ('Log file: ' + $LogFile)
 
 $results = @()
 
 foreach ($t in $Targets) {
     $p = $t.Path
     if (-not (Test-SafeTarget $p)) {
-        Log ('[跳过] ' + $t.Label + ' 命中保护名单: ' + $p) 'Yellow'
+        Log ('[skip] ' + $t.Label + ' is on the protected list: ' + $p) 'Yellow'
         continue
     }
     if (-not (Test-Path -LiteralPath $p)) {
-        $results += [pscustomobject]@{ 项目 = $t.Label; 释放 = 0; 状态 = '无此目录' }
+        $results += [pscustomobject]@{ Name = $t.Label; Reclaimed = 0; Status = 'not present' }
         continue
     }
     if ($t.NeedAdmin -and -not $IsAdmin) {
-        Log ('[跳过] ' + $t.Label + ' 需要管理员权限') 'Yellow'
-        $results += [pscustomobject]@{ 项目 = $t.Label; 释放 = 0; 状态 = '需管理员' }
+        Log ('[skip] needs administrator rights: ' + $t.Label) 'Yellow'
+        $results += [pscustomobject]@{ Name = $t.Label; Reclaimed = 0; Status = 'needs admin' }
         continue
     }
 
     $before = Get-DirSize $p
     if ($before -eq 0) {
-        $results += [pscustomobject]@{ 项目 = $t.Label; 释放 = 0; 状态 = '已经干净' }
+        $results += [pscustomobject]@{ Name = $t.Label; Reclaimed = 0; Status = 'already clean' }
         continue
     }
 
     if ($DryRun) {
-        Log ('[预演] ' + $t.Label + ' 可释放 ' + (Format-Size $before))
-        $results += [pscustomobject]@{ 项目 = $t.Label; 释放 = $before; 状态 = '预演' }
+        Log ('[dry run] ' + $t.Label + ' would free ' + (Format-Size $before))
+        $results += [pscustomobject]@{ Name = $t.Label; Reclaimed = $before; Status = 'dry run' }
         continue
     }
 
@@ -210,12 +214,12 @@ foreach ($t in $Targets) {
 
     $after = Get-DirSize $p
     $freed = $before - $after
-    $status = if ($locked -gt 0) { "已清理(跳过 $locked 个占用)" } else { '已清理' }
-    Log ('[完成] ' + $t.Label + ' 释放 ' + (Format-Size $freed) + '，删除 ' + $del + ' 个文件') 'Green'
-    $results += [pscustomobject]@{ 项目 = $t.Label; 释放 = $freed; 状态 = $status }
+    $status = if ($locked -gt 0) { "cleaned ($locked in use, skipped)" } else { 'cleaned' }
+    Log ('[done] ' + $t.Label + ': freed ' + (Format-Size $freed) + ', removed ' + $del + ' files') 'Green'
+    $results += [pscustomobject]@{ Name = $t.Label; Reclaimed = $freed; Status = $status }
 }
 
-# ---- 附带：Visual Studio 取消下载后的解压残留 ----
+# ---- Extra: leftovers from a cancelled Visual Studio install ----
 $tmpRoot = Join-Path $env:LOCALAPPDATA 'Temp'
 if ((Test-Path -LiteralPath $tmpRoot) -and (Test-SafeTarget $tmpRoot)) {
     $cut = (Get-Date).AddDays(-1)
@@ -228,7 +232,7 @@ if ((Test-Path -LiteralPath $tmpRoot) -and (Test-SafeTarget $tmpRoot)) {
         $sz = Get-DirSize $d.FullName
         if ($sz -lt 100MB) { return }
         if ($DryRun) {
-            Log ('[预演] VS 安装残留 ' + $d.Name + ' 可释放 ' + (Format-Size $sz))
+            Log ('[dry run] VS install leftover ' + $d.Name + ' would free ' + (Format-Size $sz))
             $freed += $sz; $cnt++
             return
         }
@@ -240,15 +244,15 @@ if ((Test-Path -LiteralPath $tmpRoot) -and (Test-SafeTarget $tmpRoot)) {
         $freed += ($sz - $after); $cnt++
     }
     if ($cnt -gt 0) {
-        Log ('[完成] VS 安装残留清理 ' + $cnt + ' 个目录，释放 ' + (Format-Size $freed)) 'Green'
-        $results += [pscustomobject]@{ 项目 = 'VS 安装残留'; 释放 = $freed; 状态 = '已清理' }
+        Log ('[done] VS install leftovers: ' + $cnt + ' folders, freed ' + (Format-Size $freed)) 'Green'
+        $results += [pscustomobject]@{ Name = 'VS install leftovers'; Reclaimed = $freed; Status = 'cleaned' }
     }
 }
 
-# ---- 阻止：迅雷静默自启（它启动后会自己写回注册表，所以每次都要查） ----
+# ---- Block: Thunder silent autostart (it rewrites the registry every launch) ----
 function Save-RunEntryBackup {
     param([string]$Name, [string]$Value)
-    $bak = Join-Path $BackupDir ('自启_' + $Name + '.reg')
+    $bak = Join-Path $BackupDir ('autostart_' + $Name + '.reg')
     if (Test-Path -LiteralPath $bak) { return $bak }
     $esc = $Value.Replace('\', '\\').Replace('"', '\"')
     $content = @(
@@ -266,33 +270,33 @@ foreach ($name in @('Thunder')) {
     $v = (Get-ItemProperty -Path $runKey -Name $name -ErrorAction SilentlyContinue).$name
     if ($v) {
         if ($DryRun) {
-            Log ('[预演] 将移除自启项: ' + $name)
+            Log ('[dry run] would remove autostart entry: ' + $name)
         } else {
             $bak = Save-RunEntryBackup -Name $name -Value $v
             Remove-ItemProperty -Path $runKey -Name $name -ErrorAction SilentlyContinue
             $chk = (Get-ItemProperty -Path $runKey -Name $name -ErrorAction SilentlyContinue).$name
             if (-not $chk) {
-                Log ('[阻止] 已移除自启项: ' + $name + '（备份: ' + (Split-Path $bak -Leaf) + '）') 'Green'
-                $results += [pscustomobject]@{ 项目 = '阻止迅雷自启'; 释放 = 0; 状态 = '已阻止' }
+                Log ('[blocked] autostart entry removed: ' + $name + ' (backup: ' + (Split-Path $bak -Leaf) + ')') 'Green'
+                $results += [pscustomobject]@{ Name = 'Thunder autostart'; Reclaimed = 0; Status = 'blocked' }
             } else {
-                Log ('[警告] 自启项移除失败: ' + $name) 'Red'
+                Log ('[warning] could not remove autostart entry: ' + $name) 'Red'
             }
         }
     } else {
-        Log ('[正常] 迅雷自启项不存在')
+        Log '[ok] Thunder autostart entry not present'
     }
 }
 
-# ---- 阻止：NVIDIA App 自动更新下载 ----
-$taskFile = Join-Path $BackupDir '计划任务状态.json'
+# ---- Block: NVIDIA App self-update downloads ----
+$taskFile = Join-Path $BackupDir 'scheduled-tasks.json'
 $tasks = Get-ScheduledTask -ErrorAction SilentlyContinue | Where-Object { $_.TaskName -like 'NVIDIA App SelfUpdate*' -and $_.State -ne 'Disabled' }
 foreach ($tk in $tasks) {
     if ($DryRun) {
-        Log ('[预演] 将禁用计划任务: ' + $tk.TaskName)
+        Log ('[dry run] would disable scheduled task: ' + $tk.TaskName)
         continue
     }
     if (-not $IsAdmin) {
-        Log ('[跳过] 禁用计划任务需要管理员权限: ' + $tk.TaskName) 'Yellow'
+        Log ('[skip] disabling scheduled tasks requires administrator rights: ' + $tk.TaskName) 'Yellow'
         continue
     }
     $recs = @()
@@ -305,15 +309,15 @@ foreach ($tk in $tasks) {
     }
     try {
         Disable-ScheduledTask -TaskName $tk.TaskName -TaskPath $tk.TaskPath -ErrorAction Stop | Out-Null
-        Log ('[阻止] 已禁用计划任务: ' + $tk.TaskName) 'Green'
-        $results += [pscustomobject]@{ 项目 = '阻止NVIDIA自动更新'; 释放 = 0; 状态 = '已禁用' }
+        Log ('[blocked] scheduled task disabled: ' + $tk.TaskName) 'Green'
+        $results += [pscustomobject]@{ Name = 'NVIDIA auto-update'; Reclaimed = 0; Status = 'blocked' }
     } catch {
-        Log ('[警告] 禁用失败: ' + $tk.TaskName + ' -> ' + $_.Exception.Message) 'Red'
+        Log ('[warning] disable failed: ' + $tk.TaskName + ' -> ' + $_.Exception.Message) 'Red'
     }
 }
 
 # ------------------------------------------------------------
-#  汇总
+#  Summary
 # ------------------------------------------------------------
 $freeAfter = (Get-PSDrive C).Free
 Start-Sleep -Milliseconds 300
@@ -321,36 +325,33 @@ $freeAfter = (Get-PSDrive C).Free
 $delta = $freeAfter - $freeBefore
 
 Write-Host ''
-Write-Host '---------- 本次结果 ----------' -ForegroundColor Cyan
+Write-Host '---------- This run ----------' -ForegroundColor Cyan
 $results | ForEach-Object {
-    if ($_.释放 -gt 0) {
-        Write-Host ('  {0,-22} 释放 {1,10}   {2}' -f $_.项目, (Format-Size $_.释放), $_.状态)
+    if ($_.Reclaimed -gt 0) {
+        Write-Host ('  {0,-28} freed {1,10}   {2}' -f $_.Name, (Format-Size $_.Reclaimed), $_.Status)
     } else {
-        Write-Host ('  {0,-22} {1,17}   {2}' -f $_.项目, '', $_.状态)
+        Write-Host ('  {0,-28} {1,16}   {2}' -f $_.Name, '', $_.Status)
     }
 }
 Write-Host ''
 if ($DryRun) {
-    Write-Host ('  预演完成，未实际删除。当前 C 盘可用: {0:N2} GB' -f ($freeAfter/1GB)) -ForegroundColor Yellow
-    Log '预演结束，未实际删除任何文件'
+    Write-Host ('  Dry run finished. Nothing was deleted. C: free space: {0:N2} GB' -f ($freeAfter/1GB)) -ForegroundColor Yellow
+    Log 'Dry run finished, nothing was deleted'
 } else {
-    Write-Host ('  C 盘可用: {0:N2} GB  ->  {1:N2} GB' -f ($freeBefore/1GB), ($freeAfter/1GB)) -ForegroundColor Yellow
+    Write-Host ('  C: free space: {0:N2} GB  ->  {1:N2} GB' -f ($freeBefore/1GB), ($freeAfter/1GB)) -ForegroundColor Yellow
     if ($delta -gt 0) {
-        Write-Host ('  本次释放: +{0:N2} GB' -f ($delta/1GB)) -ForegroundColor Yellow
+        Write-Host ('  Freed this run: +{0:N2} GB' -f ($delta/1GB)) -ForegroundColor Yellow
+        Log ('Finished. Free space gained: ' + (Format-Size $delta))
     } else {
-        Write-Host '  本次没有需要清理的大文件（系统自身占用有小幅波动）' -ForegroundColor DarkGray
+        Write-Host '  Nothing big to clean this time (small fluctuations are normal)' -ForegroundColor DarkGray
+        Log 'Finished. Nothing big to clean this time'
     }
-    if ($delta -gt 0) {
-        Log ('结束。本次实际增加可用空间 ' + (Format-Size $delta))
-    } else {
-        Log '结束。本次没有需要清理的大文件'
-    }
-    Log ('C 盘可用: ' + (Format-Size $freeAfter))
+    Log ('C: free space: ' + (Format-Size $freeAfter))
 }
 if (-not $IsAdmin) {
-    Write-Host '  提示：以管理员身份运行可多清理 NVIDIA 更新包等系统级缓存。' -ForegroundColor DarkGray
-    Write-Host '        右键「一键清理C盘」-> 以管理员身份运行' -ForegroundColor DarkGray
+    Write-Host '  Tip: run as administrator to also clean NVIDIA update packages.' -ForegroundColor DarkGray
+    Write-Host '       Right-click clean-c-drive.cmd -> Run as administrator' -ForegroundColor DarkGray
 }
 Write-Host ''
-Write-Host '  如需撤销所有"阻止"动作，运行「还原设置.cmd」' -ForegroundColor DarkGray
+Write-Host '  To undo every "block" action, run restore-settings.cmd' -ForegroundColor DarkGray
 Write-Host ''

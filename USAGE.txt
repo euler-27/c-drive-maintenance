@@ -1,0 +1,59 @@
+C Drive Maintenance - Usage
+=====================================
+
+[HOW TO USE IT]
+Double-click clean-c-drive.cmd. That is the whole thing.
+No administrator rights needed, no UAC prompt.
+It does four jobs:
+  1. Clears the Thunder cloud playback cache and live update temp files
+  2. Clears Doubao update packages (AppData\Local\Doubao\User Data\update)
+  3. Clears leftovers from a cancelled Visual Studio install
+     (only folders under Temp older than 1 day, containing .vsix, over 100 MB)
+  4. Removes the Thunder autostart entry again if Thunder added it back
+     (Thunder rewrites the registry on every launch, so this is checked each run)
+
+
+[FOR A DEEPER CLEAN]
+Double-click clean-c-drive-admin.cmd and click "Yes" in the prompt.
+It cleans two more things:
+  - NVIDIA App update packages (usually several hundred MB, sometimes over 1 GB)
+  - NVIDIA driver download cache
+It also disables the NVIDIA App auto-update scheduled task, so it stops
+downloading installers in the background.
+
+
+[WHAT IT NEVER TOUCHES]
+  Desktop, Documents, Downloads, Pictures, Videos
+  WPS Cloud Files, the WPS install directory
+  Windows system directories, Program Files, ProgramData\Microsoft\VisualStudio
+Only directories on the allow-list are cleaned. Files that a program is
+currently using are skipped, never force-deleted.
+
+
+[HOW TO UNDO IT]
+Double-click restore-settings.cmd and type Y, then press Enter.
+It restores removed autostart entries and re-enables disabled scheduled tasks.
+Note: undoing does not bring back the deleted caches. They were rebuildable
+caches that the programs recreate on demand.
+
+
+[WHERE THE RECORDS ARE]
+  logs\      one full log per run, filename carries a timestamp
+  backup\    autostart .reg backups and scheduled task state
+Neither folder is uploaded to GitHub.
+
+
+[IF SOMETHING GOES WRONG]
+Everything lives inside this folder. The script touches no system files.
+Three ways out, pick any:
+  1. Double-click restore-settings.cmd
+  2. Delete this whole folder (and the desktop shortcut)
+  3. Send the newest log file over, and it can be traced from the backups
+
+
+[ADDING YOUR OWN TARGETS]
+Open maintenance.ps1 in Notepad, find the $Targets block, add a line
+following the same shape:
+  @{ Label = 'Display name'; Path = 'C:\path\to\cache'; NeedAdmin = $false }
+Before you add one, confirm the folder holds only caches, and that it is not
+inside anything on the $Protected list.

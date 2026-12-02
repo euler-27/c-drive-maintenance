@@ -1,7 +1,7 @@
-日志/
-备份/
+logs/
+backup/
 *.log
-_t.txt
+_out.txt
 desktop.ini
 Thumbs.db
 .DS_Store
